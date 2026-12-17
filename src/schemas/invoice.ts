@@ -99,7 +99,7 @@ export const GeneralDataSchema = z.object({
   doc_type: z.enum(["TD01", "TD04"]).describe("TD01 for invoice, TD04 for credit note"),
   currency: z.string().length(3).default("EUR").describe("ISO 4217 currency code (default: 'EUR')"),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Invoice date in YYYY-MM-DD format"),
-  invoice_number: z.string().describe("Full invoice number (e.g. 'WEB9/2025')"),
+  invoice_number: z.string().describe("Full invoice number (e.g. 'WEB9/2025'). SdI allows at most 20 characters. In the sandbox POP adds 'SANDBOX-', so use at most 12."),
   invoice_prefix: z.string().optional().describe("Invoice number prefix (e.g. 'WEB')"),
   invoice_suffix: z.string().optional().describe("Invoice number suffix (e.g. '9/2025')"),
 }).strict();
@@ -179,8 +179,8 @@ export const PdfConfigSchema = z.object({
   logo_url: z.string().url().optional().describe("URL of company logo to include in PDF"),
   head: z.object({
     store_info_address: z.string().describe("Full store/company address string"),
-    billing: z.array(BillingAddressSchema).describe("Billing address details"),
-    shipping: z.array(BillingAddressSchema).optional().describe("Shipping address details (optional)"),
+    billing: z.array(BillingAddressSchema).describe("One billing address. With an empty list, the customer in transferee_client is used."),
+    shipping: z.array(BillingAddressSchema).optional().describe("One shipping address (optional)"),
   }).strict(),
   nature_rc: z.string().optional().describe("VAT exemption nature code for reverse charge"),
   ref_norm_rc: z.string().optional().describe("Legal reference for reverse charge"),
@@ -217,7 +217,9 @@ export const InvoiceDataSchema = z.object({
   payment_data: PaymentDataSchema,
   purchase_order_data: PurchaseOrderDataSchema.optional().describe("Purchase order reference"),
   delivery_data: DeliveryDataSchema.optional().describe("Peppol only: delivery country/date. Required when nature is 'VATEX-EU-IC' (intra-EU supply). For a credit note, repeat the same block (same country) as the invoice it reverses."),
-  connected_invoice_data: z.array(ConnectedInvoiceSchema).optional().describe("Referenced invoices (required for credit notes)"),
+  connected_invoice_data: z.array(ConnectedInvoiceSchema)
+    .max(1, "POP accepts only one original invoice in connected_invoice_data. Create one credit note for each invoice.")
+    .optional().describe("The original invoice (required for credit notes). Only one is accepted."),
   pdf: PdfConfigSchema.optional().describe("PDF generation configuration (only for create-pdf endpoint)"),
   overrides: OverridesSchema.optional().describe("Optional overrides for locale and stamp settings"),
 });
@@ -228,12 +230,12 @@ export type InvoiceData = z.infer<typeof InvoiceDataSchema>;
 
 export const SdiIntegrationSchema = z.object({
   use: z.enum(["sdi-via-pop", "sdi"]).describe("Use SdI via POP integration"),
-  action: z.enum(["create", "update", "delete"]).default("create"),
+  action: z.enum(["create"]).default("create"),
 }).strict();
 
 export const PeppolIntegrationSchema = z.object({
   use: z.enum(["peppol-via-pop", "peppol"]).describe("Use Peppol via POP integration"),
-  action: z.enum(["create", "update", "delete"]).default("create"),
+  action: z.enum(["create"]).default("create"),
 }).strict();
 
 export const WebhookIntegrationSchema = z.object({
@@ -244,5 +246,5 @@ export const WebhookIntegrationSchema = z.object({
 
 export const FattureIntegrationSchema = z.object({
   use: z.literal("fatture-in-cloud"),
-  action: z.enum(["create", "update", "delete"]).default("create"),
+  action: z.enum(["create"]).default("create"),
 }).strict();

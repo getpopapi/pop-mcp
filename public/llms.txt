@@ -13,6 +13,7 @@ POP MCP Server exposes POP document workflows and business integrations as a rem
 ## Endpoints
 
 - MCP endpoint: https://mcp.popapi.io/mcp
+- MCP endpoint of the Claude plugin, without the onboarding tools: https://mcp.popapi.io/claude
 - Health check: https://mcp.popapi.io/health
 
 ## Authentication
@@ -20,6 +21,10 @@ POP MCP Server exposes POP document workflows and business integrations as a rem
 - Every MCP request must send: `Authorization: Bearer <license_key>`
 - The remote endpoint is multi-tenant and stateless.
 - The server does not use a shared server-side POP API key for client requests.
+
+## Environment
+
+- Optional header `X-POP-Environment`: `production` (default) or `staging`. Staging always uses the POP sandbox.
 
 ## Protocol
 

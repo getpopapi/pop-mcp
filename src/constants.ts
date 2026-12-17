@@ -34,4 +34,12 @@ export const CHARACTER_LIMIT = 25000;
 
 export const DEFAULT_TIMEOUT_MS = 30000;
 
-export const USER_AGENT = "pop-mcp/1.0.0";
+// For calls that send a document. The API itself waits up to 120 seconds for SdI
+// and Peppol. Giving up earlier would report an error for an invoice that was sent.
+// Keep it below maxDuration in vercel.json.
+export const SEND_TIMEOUT_MS = 130000;
+
+// Keep it equal to package.json and server.json (checked by test/version.test.ts).
+export const VERSION = "2.2.0";
+
+export const USER_AGENT = `pop-mcp/${VERSION}`;

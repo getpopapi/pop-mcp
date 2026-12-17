@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { apiGet, apiPost, handleApiError } from "../client.js";
-import { API_ENDPOINTS } from "../constants.js";
+import { apiGet, apiPost, handleApiError, RequestError } from "../client.js";
+import { API_ENDPOINTS, VERSION } from "../constants.js";
 import {
   InvoiceDataSchema,
   SdiIntegrationSchema,
@@ -9,6 +9,7 @@ import {
   WebhookIntegrationSchema,
   FattureIntegrationSchema,
 } from "../schemas/invoice.js";
+import { toApiData, toApiPageData } from "../payload.js";
 import type { ApiContext, CreateInvoiceResponse } from "../types.js";
 
 const AnyIntegrationSchema = z.discriminatedUnion("use", [
@@ -61,7 +62,7 @@ const CreateKsefInvoiceSchema = z.object({
   data: InvoiceDataSchema.describe("Full invoice data object for KSeF FA(3) generation"),
   integration: z.object({
     use: z.enum(["ksef", "ksef-via-pop"]),
-    action: z.enum(["create", "update", "delete"]).default("create"),
+    action: z.enum(["create"]).default("create"),
   }).strict().optional().describe("Optional KSeF provider submission configuration"),
   plugin_version: z.string().optional(),
   site_title: z.string().optional(),
@@ -89,7 +90,7 @@ const SyncZohoDocumentSchema = z.object({
 
 function buildBasePayload(
   apiKey: string,
-  data: z.infer<typeof InvoiceDataSchema>,
+  data: Record<string, unknown>,
   extras?: {
     plugin_version?: string;
     site_title?: string;
@@ -100,7 +101,7 @@ function buildBasePayload(
   return {
     license_key: apiKey,
     user_agent: "pop-mcp",
-    user_agent_version: "1.0.0",
+    user_agent_version: VERSION,
     ...(extras?.plugin_version ? { plugin_version: extras.plugin_version } : {}),
     ...(extras?.site_title ? { site_title: extras.site_title } : {}),
     ...(extras?.site_url ? { site_url: extras.site_url } : {}),
@@ -109,11 +110,32 @@ function buildBasePayload(
   };
 }
 
-function formatInvoiceResponse(result: CreateInvoiceResponse): string {
-  if (!result.success && !result.integration) {
-    return JSON.stringify(result, null, 2);
+/**
+ * The answer of /create-xml and /create-ubl when it is not a plain document. The API
+ * answers with HTTP 200 also when SdI, Peppol or the integration refused the invoice.
+ */
+function toInvoiceResult(result: CreateInvoiceResponse, trackingTool: string) {
+  const structuredContent = result as unknown as Record<string, unknown>;
+  const lines: string[] = [];
+
+  if (result.success === false) {
+    const { xml_string: _xml, body: _body, ...details } = structuredContent;
+    const code = Number(result.code);
+    // 0: no answer. 5xx, or 2xx without a readable body: it may have been accepted.
+    const unknown = Boolean(result.integration) && (code === 0 || code === 200 || code === 202 || code >= 500);
+    lines.push(
+      unknown ? "# Result unknown" : "# The invoice was NOT sent",
+      "",
+      unknown
+        ? "The document may have been sent. Do NOT send it again: first check on popapi.io whether it went through."
+        : "Show the user the reason and ask how to proceed.",
+      "",
+      JSON.stringify(details, null, 2)
+    );
+    return { isError: true, content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent };
   }
-  const lines: string[] = ["# Invoice Created Successfully", ""];
+
+  lines.push("# Invoice Created Successfully", "");
   if (result.document_number) lines.push(`**Document Number:** ${result.document_number}`);
   if (result.message) lines.push(`**Status:** ${result.message}`);
   if (result.integration) {
@@ -121,14 +143,14 @@ function formatInvoiceResponse(result: CreateInvoiceResponse): string {
     lines.push(`**Integration:** ${result.integration}`);
     if (result.data?.uuid) {
       lines.push(`**UUID:** ${result.data.uuid}`);
-      lines.push("", "_Use `pop_get_invoice_status` with this UUID to track SdI processing._");
+      lines.push("", `_Use \`${trackingTool}\` with this UUID to track the invoice._`);
     }
     if (result.code) lines.push(`**Code:** ${result.code}`);
   }
   if (result.pdf_url) {
     lines.push("", `**PDF URL:** ${result.pdf_url}`);
   }
-  return lines.join("\n");
+  return { content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent };
 }
 
 export function registerInvoiceTools(server: McpServer, ctx: ApiContext): void {
@@ -143,9 +165,9 @@ This tool creates a compliant FatturaPA XML document that satisfies Italian e-in
 
 Key facts:
 - Supports invoice types: TD01 (invoice) and TD04 (credit note)
-- Customer types: private, company, freelance, pa (Public Administration)
+- Customer types: private, company, freelance
 - For Private customers: sdi_type must be '0000000' and tax_id_code (codice fiscale) is required
-- For PA customers: use version='FPA12' and the 6-char PA office code as sdi_type
+- Invoices to the Public Administration (version 'FPA12') are not supported yet
 - VAT rates: 22%, 10%, 5%, 4%, 0% (with nature code required when 0%)
 - Submission to SdI requires Growth+ plan with active SdI via POP integration
 
@@ -170,7 +192,7 @@ Args:
           (params.submit_to_sdi ? { use: "sdi-via-pop" as const, action: "create" as const } : undefined);
 
         const payload = {
-          ...buildBasePayload(ctx.apiKey, params.data, {
+          ...buildBasePayload(ctx.apiKey, toApiData(params.data), {
             plugin_version: params.plugin_version,
             site_title: params.site_title,
             site_url: params.site_url,
@@ -182,28 +204,23 @@ Args:
         const result = await apiPost<string | CreateInvoiceResponse>(
           API_ENDPOINTS.createXml,
           payload,
-          ctx
+          ctx,
+          { sends: Boolean(integration) }
         );
 
         if (typeof result === "string") {
           try {
-            const parsed = JSON.parse(result) as CreateInvoiceResponse;
-            const text = formatInvoiceResponse(parsed);
-            return { content: [{ type: "text", text }], structuredContent: parsed as unknown as Record<string, unknown> };
+            return toInvoiceResult(JSON.parse(result) as CreateInvoiceResponse, "pop_get_invoice_status");
           } catch {
             return { content: [{ type: "text", text: result }] };
           }
         }
 
-        const text = formatInvoiceResponse(result as CreateInvoiceResponse);
-        return {
-          content: [{ type: "text", text }],
-          structuredContent: result as unknown as Record<string, unknown>,
-        };
+        return toInvoiceResult(result, "pop_get_invoice_status");
       } catch (error) {
         return {
           isError: true,
-          content: [{ type: "text", text: handleApiError(error) }],
+          content: [{ type: "text", text: handleApiError(error, { sends: params.submit_to_sdi || Boolean(params.integration) }) }],
         };
       }
     }
@@ -222,7 +239,7 @@ The POP Cloud API performs the authoritative KSeF fiscal validation and can opti
     async (params) => {
       try {
         const payload = {
-          ...buildBasePayload(ctx.apiKey, params.data, {
+          ...buildBasePayload(ctx.apiKey, toApiData(params.data), {
             plugin_version: params.plugin_version,
             site_title: params.site_title,
             site_url: params.site_url,
@@ -230,10 +247,10 @@ The POP Cloud API performs the authoritative KSeF fiscal validation and can opti
           }),
           ...(params.integration ? { integration: params.integration } : {}),
         };
-        const result = await apiPost<unknown>(API_ENDPOINTS.createKsefXml, payload, ctx);
+        const result = await apiPost<unknown>(API_ENDPOINTS.createKsefXml, payload, ctx, { sends: Boolean(params.integration) });
         return { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }], structuredContent: typeof result === "object" && result !== null ? result as Record<string, unknown> : undefined };
       } catch (error) {
-        return { isError: true, content: [{ type: "text", text: handleApiError(error) }] };
+        return { isError: true, content: [{ type: "text", text: handleApiError(error, { sends: Boolean(params.integration) }) }] };
       }
     }
   );
@@ -252,7 +269,7 @@ The POP Cloud API performs the authoritative document and fiscal validation and 
       try {
         const result = await apiPost<unknown>(
           API_ENDPOINTS.createZugferd,
-          buildBasePayload(ctx.apiKey, params.data, {
+          buildBasePayload(ctx.apiKey, toApiPageData(params.data), {
             plugin_version: params.plugin_version,
             site_title: params.site_title,
             site_url: params.site_url,
@@ -282,22 +299,23 @@ The connector status is checked first by default. TD04 credit notes require a re
         if (params.check_connector_status) {
           const status = await apiGet<{ data?: { active_connector?: string; zoho_connected?: boolean } }>(API_ENDPOINTS.zohoStatus, ctx);
           if (status?.data?.active_connector !== "zoho" || status?.data?.zoho_connected !== true) {
-            throw new Error("Zoho integration is not active for this account. Enable it from the POP account panel before using this action.");
+            throw new RequestError("Zoho integration is not active for this account. Enable it from the POP account panel before using this action.");
           }
         }
         const result = await apiPost<unknown>(
           API_ENDPOINTS.zohoSync,
-          buildBasePayload(ctx.apiKey, params.data, {
+          buildBasePayload(ctx.apiKey, toApiData(params.data), {
             plugin_version: params.plugin_version,
             site_title: params.site_title,
             site_url: params.site_url,
             environment: params.environment,
           }),
-          ctx
+          ctx,
+          { sends: true }
         );
         return { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }], structuredContent: typeof result === "object" && result !== null ? result as Record<string, unknown> : undefined };
       } catch (error) {
-        return { isError: true, content: [{ type: "text", text: handleApiError(error) }] };
+        return { isError: true, content: [{ type: "text", text: handleApiError(error, { sends: true }) }] };
       }
     }
   );
@@ -344,7 +362,7 @@ Args:
           (params.submit_to_peppol ? { use: "peppol-via-pop" as const, action: "create" as const } : undefined);
 
         const payload = {
-          ...buildBasePayload(ctx.apiKey, params.data, {
+          ...buildBasePayload(ctx.apiKey, toApiData(params.data), {
             plugin_version: params.plugin_version,
             site_title: params.site_title,
             site_url: params.site_url,
@@ -356,28 +374,23 @@ Args:
         const result = await apiPost<string | CreateInvoiceResponse>(
           API_ENDPOINTS.createUbl,
           payload,
-          ctx
+          ctx,
+          { sends: Boolean(integration) }
         );
 
         if (typeof result === "string") {
           try {
-            const parsed = JSON.parse(result) as CreateInvoiceResponse;
-            const text = formatInvoiceResponse(parsed);
-            return { content: [{ type: "text", text }], structuredContent: parsed as unknown as Record<string, unknown> };
+            return toInvoiceResult(JSON.parse(result) as CreateInvoiceResponse, "pop_get_peppol_document");
           } catch {
             return { content: [{ type: "text", text: result }] };
           }
         }
 
-        const text = formatInvoiceResponse(result as CreateInvoiceResponse);
-        return {
-          content: [{ type: "text", text }],
-          structuredContent: result as unknown as Record<string, unknown>,
-        };
+        return toInvoiceResult(result, "pop_get_peppol_document");
       } catch (error) {
         return {
           isError: true,
-          content: [{ type: "text", text: handleApiError(error) }],
+          content: [{ type: "text", text: handleApiError(error, { sends: params.submit_to_peppol || Boolean(params.integration) }) }],
         };
       }
     }
@@ -393,20 +406,20 @@ Args:
 Creates a printable PDF invoice. Can include company logo, custom footer, and billing/shipping addresses. The PDF can be emailed automatically to up to 3 recipients (Basic+ plan required for email).
 
 Configuration via data.pdf:
-  - invoice_html: '\"true\"' to generate HTML version
+  - invoice_html: 'true' to get a printable HTML version instead of the PDF file
   - doc_type_title: Title shown on document (e.g. 'Invoice', 'Receipt', 'Credit Note')
   - logo_url: Company logo URL (HTTPS)
   - head.store_info_address: Supplier address displayed in header
-  - head.billing: Customer billing address array
+  - head.billing: One customer billing address. With an empty list, the customer of the invoice is used
   - email_invoice.to: Array of up to 3 recipient emails (requires Basic+ plan)
   - email_invoice.from: Reply-to email address
   - footer_text: Custom footer message
 
-Returns: PDF binary data or confirmation JSON with email delivery status.
+Returns: the PDF as an attached file, the HTML text, or confirmation JSON with email delivery status.
 
 Args:
   - data: Invoice data with data.pdf configuration populated
-  - send_email: Set true to deliver PDF via email (requires email_invoice in data.pdf)`,
+  - send_email: Set true to deliver PDF via email (requires email_invoice in data.pdf). Otherwise no email is sent`,
       inputSchema: CreatePdfInvoiceSchema,
       annotations: {
         readOnlyHint: false,
@@ -417,33 +430,48 @@ Args:
     },
     async (params) => {
       try {
-        const payload = buildBasePayload(ctx.apiKey, params.data, {
+        // The API sends the email whenever data.pdf.email_invoice is present.
+        const data = toApiPageData(params.data);
+        const { email_invoice: email, ...page } = data.pdf;
+        const sends = params.send_email && Boolean(email);
+        const payload = buildBasePayload(ctx.apiKey, { ...data, pdf: sends ? data.pdf : page }, {
           plugin_version: params.plugin_version,
           site_title: params.site_title,
           site_url: params.site_url,
           environment: params.environment,
         });
 
-        const result = await apiPost<unknown>(API_ENDPOINTS.createPdf, payload, ctx);
-
-        if (typeof result === "string") {
-          return { content: [{ type: "text", text: result }] };
+        const body = Buffer.from(
+          await apiPost<ArrayBuffer>(API_ENDPOINTS.createPdf, payload, ctx, { sends, binary: true })
+        );
+        if (body.subarray(0, 5).toString("latin1") !== "%PDF-") {
+          // The HTML version, or the JSON answer after an email.
+          return { content: [{ type: "text", text: body.toString("utf8") }] };
         }
 
-        const output = result as Record<string, unknown>;
-        const text =
-          typeof output === "object"
-            ? JSON.stringify(output, null, 2)
-            : String(output);
-
+        const filename = `${params.data.filename.replace(/\.pdf$/i, "")}.pdf`;
+        const note = params.send_email
+          ? " No email was sent, because data.pdf.email_invoice is missing."
+          : email
+            ? " No email was sent, because send_email is not true."
+            : "";
         return {
-          content: [{ type: "text", text }],
-          structuredContent: output,
+          content: [
+            { type: "text", text: `PDF created: ${filename} (${body.length} bytes). The file is attached.${note}` },
+            {
+              type: "resource",
+              resource: {
+                uri: `pop://invoices/${encodeURIComponent(filename)}`,
+                mimeType: "application/pdf",
+                blob: body.toString("base64"),
+              },
+            },
+          ],
         };
       } catch (error) {
         return {
           isError: true,
-          content: [{ type: "text", text: handleApiError(error) }],
+          content: [{ type: "text", text: handleApiError(error, { sends: params.send_email }) }],
         };
       }
     }

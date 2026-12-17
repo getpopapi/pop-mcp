@@ -121,7 +121,8 @@ Args:
             ...(params.environment ? { environment: params.environment } : {}),
             integration: { uuid: params.uuid },
           },
-          ctx
+          ctx,
+          { sends: true }
         );
 
         const text =
@@ -136,7 +137,7 @@ Args:
       } catch (error) {
         return {
           isError: true,
-          content: [{ type: "text", text: handleApiError(error) }],
+          content: [{ type: "text", text: handleApiError(error, { sends: true }) }],
         };
       }
     }
