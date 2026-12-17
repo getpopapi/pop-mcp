@@ -4,61 +4,7 @@ import { createServer, type Server } from "node:http";
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from "axios";
 import { InvoiceDataSchema, DeliveryDataSchema } from "../src/schemas/invoice.js";
 import { handleMcpHttpRequest } from "../src/mcpHandler.js";
-import { modernRequest, modernHeaders } from "./helpers.js";
-
-function buildInvoice(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 1,
-    filename: "BE0123456789_00001",
-    type: "invoice",
-    version: "FPR12",
-    sdi_type: "0000000",
-    customer_type: "company",
-    nature: "VATEX-EU-IC",
-    transmitter_data: {
-      transmitter_id: { country_id: "BE", id_code: "0123456789" },
-      progressive: "00001",
-      transmitter_format: "FPR12",
-      sdi_code: "0000000",
-      transmitter_contact: { phone: "+32 2 123 45 67", email: "info@example.be" },
-    },
-    transfer_lender: {
-      personal_data: {
-        tax_id_vat: { country_id: "BE", id_code: "0123456789", tax_regime: "RF01" },
-        company_name: "Seller BV",
-      },
-      place: { address: "Rue 1", zip_code: "1000", city: "Brussels", country_id: "BE" },
-      contact: { phone: "+32 2 123 45 67", email: "info@example.be" },
-    },
-    transferee_client: {
-      personal_data: {
-        tax_id_vat: { country_id: "FR", id_code: "12345678901" },
-        company_name: "Client SARL",
-      },
-      place: { address: "Rue 2", zip_code: "75001", city: "Paris", country_id: "FR" },
-    },
-    invoice_body: {
-      general_data: { doc_type: "TD01", currency: "EUR", date: "2026-10-23", invoice_number: "WEB1/2026" },
-      total_document_amount: "100.00",
-    },
-    order_items: [{
-      item_code: { type: "INTERNO", value: "001" },
-      item_type: "product",
-      gift_product: null,
-      description: "Goods",
-      quantity: "1.00",
-      unit: "N.",
-      unit_price: "100.00",
-      total_price: "100.00",
-      rate: "0.00",
-      total_tax: 0,
-    }],
-    payment_data: { terms_payment: "TP02", payment_details: "MP19", payment_amount: "100.00" },
-    purchase_order_data: { id: "PO-1", date: "2026-10-01" },
-    overrides: { language: "en", bollo_force_apply: false },
-    ...overrides,
-  };
-}
+import { buildInvoice, modernRequest, modernHeaders } from "./helpers.js";
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
@@ -96,7 +42,9 @@ const originalAdapter = axios.defaults.adapter;
 before(async () => {
   const stub: AxiosAdapter = async (config) => {
     captured.push(config);
-    return { data: { success: true, message: "stub" }, status: 200, statusText: "OK", headers: {}, config };
+    const answer = { success: true, message: "stub" };
+    const data = config.responseType === "arraybuffer" ? Buffer.from(JSON.stringify(answer)) : answer;
+    return { data, status: 200, statusText: "OK", headers: {}, config };
   };
   axios.defaults.adapter = stub;
 
@@ -199,6 +147,9 @@ test("legacy payloads (no delivery_data) reach the API unchanged on every invoic
     captured = [];
     const body = await callTool(name, args);
     assert.equal(body.result?.isError, undefined, `${name}: ${JSON.stringify(body)}`);
-    assert.deepEqual(sentData(), args.data, `${name}: outgoing data differs from the input`);
+    // The PDF and ZUGFeRD tools rewrite data.pdf for the API (see tools.test.ts).
+    const hasPage = name === "pop_create_pdf_invoice" || name === "pop_create_zugferd_invoice";
+    const withoutPage = (data: unknown) => (hasPage ? { ...(data as object), pdf: undefined } : data);
+    assert.deepEqual(withoutPage(sentData()), withoutPage(args.data), `${name}: outgoing data differs from the input`);
   }
 });

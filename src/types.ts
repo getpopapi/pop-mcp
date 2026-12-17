@@ -27,18 +27,16 @@ export interface CreateInvoiceResponse {
 }
 
 export interface DocumentNotification {
-  id: string;
-  uuid: string;
-  status: "accepted" | "rejected" | "pending" | string;
-  type: "receipt" | "invoice" | "delivery" | string;
-  timestamp: string;
-  details: Record<string, unknown>;
+  /** SdI code, such as RC, MC or NS */
+  type: string;
+  created_at?: string;
+  message?: Record<string, unknown> | null;
 }
 
 export interface NotificationsResponse {
   success: boolean;
   code: number;
-  notifications: DocumentNotification[];
+  data?: { "hydra:member"?: DocumentNotification[] } | null;
 }
 
 export type Environment = "production" | "staging";

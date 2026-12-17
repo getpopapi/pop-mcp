@@ -27,6 +27,15 @@ const GetSdiDocumentSchema = z.object({
   environment: z.string().optional().describe("Target environment (e.g. 'sandbox')"),
 });
 
+const SDI_NOTIFICATIONS: Record<string, string> = {
+  RC: "delivered to the customer",
+  MC: "accepted by SdI, but not delivered to the customer",
+  NS: "REJECTED by SdI",
+  NE: "answer of the customer",
+  DT: "no answer from the customer within the time limit",
+  AT: "accepted by SdI, but delivery was not possible",
+};
+
 function formatNotifications(
   notifications: DocumentNotification[],
   uuid: string
@@ -35,25 +44,15 @@ function formatNotifications(
     return `# SdI Status for Invoice ${uuid}\n\nNo notifications available yet. The invoice may still be processing. Try again in a few minutes.`;
   }
 
-  const lines = [`# SdI Notifications for Invoice ${uuid}`, ""];
-  lines.push(`Found **${notifications.length}** notification(s)`, "");
-
-  for (const notif of notifications) {
-    const statusEmoji =
-      notif.status === "accepted" ? "✅" :
-      notif.status === "rejected" ? "❌" :
-      notif.status === "pending" ? "⏳" : "ℹ️";
-
-    lines.push(`## ${statusEmoji} ${notif.type} — ${notif.status.toUpperCase()}`);
-    lines.push(`- **Notification ID:** ${notif.id}`);
-    lines.push(`- **Timestamp:** ${notif.timestamp}`);
-    if (notif.details && Object.keys(notif.details).length > 0) {
-      lines.push(`- **Details:**`);
-      for (const [k, v] of Object.entries(notif.details)) {
-        lines.push(`  - ${k}: ${JSON.stringify(v)}`);
-      }
+  const lines = [`# SdI notifications for invoice ${uuid}`];
+  for (const { type, created_at: date, message } of notifications) {
+    lines.push("", `## ${type}: ${SDI_NOTIFICATIONS[type] ?? "see the details"}`);
+    if (date) lines.push(`- Date: ${date}`);
+    // Without the JSON-LD fields and the empty ones.
+    const details = Object.entries(message ?? {}).filter(([key, value]) => !key.startsWith("@") && value !== null);
+    for (const [key, value] of details) {
+      lines.push(`- ${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
     }
-    lines.push("");
   }
   return lines.join("\n");
 }
@@ -69,12 +68,9 @@ export function registerStatusTools(server: McpServer, ctx: ApiContext): void {
 After submitting an invoice to the Italian SdI (Sistema di Interscambio), the system processes it asynchronously and sends notifications. This tool polls the current status and all notifications.
 
 SdI notification statuses:
-  - pending: Invoice received, awaiting processing
-  - accepted: Invoice accepted and delivered to recipient
-  - rejected: Invoice rejected (check details for reason and correction steps)
-  - delivery: Delivery notification received
+${Object.entries(SDI_NOTIFICATIONS).map(([code, meaning]) => `  - ${code}: ${meaning}`).join("\n")}
 
-Note: SdI processing can take from minutes to hours. If no notifications are returned, wait and retry.
+Note: SdI processing can take from minutes to hours. No notifications, or a 404 error, means that SdI has not answered yet: wait and retry, and never submit the invoice again because of it.
 
 Args:
   - uuid: The UUID returned by pop_create_sdi_invoice (when submit_to_sdi=true)
@@ -107,7 +103,7 @@ Args:
           };
         }
 
-        const text = formatNotifications(result.notifications ?? [], params.uuid);
+        const text = formatNotifications(result.data?.["hydra:member"] ?? [], params.uuid);
         return {
           content: [{ type: "text", text }],
           structuredContent: result as unknown as Record<string, unknown>,

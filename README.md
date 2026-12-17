@@ -28,7 +28,8 @@ if you specifically need a Claude Desktop config running a process on your own m
 
 This endpoint speaks MCP **2026-07-28**, which is fully stateless: there is no `initialize`
 handshake and no session to open or track. Every request is self-contained — it names its own
-protocol version and capabilities — and the server answers it independently. Because of that,
+protocol version and capabilities — and the server answers it independently. Clients that use an
+older MCP version are served too, also without sessions. Because of that,
 this is a **multi-tenant** endpoint: it never reads a fixed `POP_API_KEY` from its own environment.
 Every request must carry your own POP license key as a Bearer token:
 
@@ -45,6 +46,18 @@ Any modern MCP HTTP client can connect: Claude (remote connector), the OpenAI Re
 [MCP Inspector](https://github.com/modelcontextprotocol/inspector), or a custom integration — not
 just Claude Desktop. All invoice, status, advanced, and onboarding tools are available; onboarding
 tools use their own `onboarding_token` per call and don't require the Bearer key.
+
+### Addresses and environments
+
+| Address | Tools |
+|---|---|
+| `https://mcp.popapi.io/mcp` | All 16: the 11 invoice tools and the 5 onboarding tools |
+| `https://mcp.popapi.io/claude` | The 11 invoice tools. Used by the Claude plugin |
+
+The optional `X-POP-Environment` header chooses the POP server: `production` (default) or `staging`.
+Any other value is refused with a `400`. On `staging`, every call uses the POP sandbox and
+`environment: "live"` is refused, so a test can never send a real invoice. PDF emails are sent for
+real, also in the sandbox.
 
 ### Example with curl
 
@@ -86,7 +99,7 @@ The tool catalog is identical for every license key, so `tools/list` and `server
 responses carry a one-hour public cache hint (`ttlMs: 3600000, cacheScope: "public"`) — clients and
 gateways may cache them across tenants.
 
-> **`MCP-Protocol-Version` and `Mcp-Method` are required on every request** (per SEP-2243), and must
+> **`MCP-Protocol-Version` and `Mcp-Method` are required on every 2026-07-28 request** (per SEP-2243), and must
 > match the body's `_meta.protocolVersion` and `method` exactly, or the server rejects the request
 > with a `400` and JSON-RPC error `-32020` (`HeaderMismatch`). `tools/call` requests additionally
 > require an `Mcp-Name` header matching `params.name`.
@@ -117,7 +130,7 @@ locally: `npx vercel dev` (requires `vercel link` to the project first).
 
 ---
 
-## Tools Available (11 total)
+## Tools Available (11 invoice tools)
 
 ### Invoice Creation
 | Tool | Endpoint | Plan |
@@ -215,6 +228,8 @@ Optional — use the staging environment:
 export POP_ENVIRONMENT=staging
 ```
 
+On staging, every call uses the POP sandbox.
+
 ---
 
 ## Claude Desktop Setup
@@ -287,7 +302,7 @@ Generate an Italian FatturaPA XML document. Optionally submit it to the SdI (Sis
 {
   "license_key": "YOUR_LICENSE_KEY",
   "user_agent": "pop-mcp",
-  "user_agent_version": "1.0.0",
+  "user_agent_version": "2.2.0",
   "data": { "...invoice fields..." },
   "integration": { "use": "sdi-via-pop", "action": "create" }
 }
@@ -325,7 +340,7 @@ Generate a Peppol UBL 2.1 document. Optionally submit it to the Peppol network.
 {
   "license_key": "YOUR_LICENSE_KEY",
   "user_agent": "pop-mcp",
-  "user_agent_version": "1.0.0",
+  "user_agent_version": "2.2.0",
   "data": { "...invoice fields...", "nature": "VATEX-EU-IC", "delivery_data": { "country": "FR" } },
   "integration": { "use": "peppol-via-pop", "action": "create" }
 }
@@ -352,8 +367,8 @@ Generate a branded PDF invoice. Optionally email it to up to 3 recipients.
 | `doc_type_title` | Title shown on document (e.g. `"Invoice"`, `"Receipt"`) |
 | `logo_url` | Company logo URL (HTTPS) |
 | `head.store_info_address` | Supplier address string in header |
-| `head.billing[]` | Customer billing address array |
-| `head.shipping[]` | Shipping address array (optional) |
+| `head.billing[]` | One customer billing address. With an empty list, the customer of the invoice is used |
+| `head.shipping[]` | One shipping address (optional) |
 | `email_invoice.to` | Up to 3 recipient email addresses |
 | `email_invoice.from` | Reply-to address |
 | `footer_text` | Custom footer message |
@@ -365,7 +380,7 @@ Generate a branded PDF invoice. Optionally email it to up to 3 recipients.
 {
   "license_key": "YOUR_LICENSE_KEY",
   "user_agent": "pop-mcp",
-  "user_agent_version": "1.0.0",
+  "user_agent_version": "2.2.0",
   "data": {
     "...invoice fields...",
     "pdf": {
@@ -407,7 +422,7 @@ Generate a Polish KSeF FA(3) XML invoice or credit note. Optionally submit it th
 {
   "license_key": "YOUR_LICENSE_KEY",
   "user_agent": "pop-mcp",
-  "user_agent_version": "1.0.0",
+  "user_agent_version": "2.2.0",
   "data": { "...invoice fields...", "nature": "N1" },
   "integration": { "use": "ksef", "action": "create" }
 }
@@ -438,7 +453,7 @@ This tool has no `integration` parameter — ZUGFeRD generation is local only, w
 {
   "license_key": "YOUR_LICENSE_KEY",
   "user_agent": "pop-mcp",
-  "user_agent_version": "1.0.0",
+  "user_agent_version": "2.2.0",
   "data": { "...invoice fields..." }
 }
 ```

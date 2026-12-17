@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.env
 .env*
+token.txt
 *.log
 .wrangler/
 .vercel

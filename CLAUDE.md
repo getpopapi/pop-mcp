@@ -23,7 +23,10 @@ When in doubt about API behaviour, endpoint shapes, or field meanings: read thos
 
 ```
 src/
-├── index.ts              stdio transport entry point
+├── cli.ts                stdio transport entry point
+├── mcpHandler.ts         HTTP handlers of /mcp and /claude
+├── mcpServer.ts          registers the tools
+├── payload.ts            maps invoice data to the shape the API reads
 ├── constants.ts          API base URLs + endpoint paths
 ├── types.ts              TypeScript interfaces (responses, errors)
 ├── client.ts             Axios client, auth (POP_API_KEY header), error handling
@@ -40,7 +43,7 @@ src/
 
 ---
 
-## The 8 Tools
+## The 11 invoice tools
 
 | Tool | Endpoint | Plan |
 |------|----------|------|
@@ -225,15 +228,15 @@ The `data` object for all creation tools follows this exact structure.
 Valid values for the `integration` object on create endpoints:
 
 **SdI** (`pop_create_sdi_invoice`):
-- `{ "use": "sdi", "action": "create"|"update"|"delete" }` — canonical name; `"sdi-via-pop"` is the old alias (still accepted)
+- `{ "use": "sdi", "action": "create" }` — canonical name; `"sdi-via-pop"` is the old alias (still accepted)
 - `{ "use": "pop-to-webhook", "action": "create"|"update"|"delete", "id": "<webhook-id>" }`
-- `{ "use": "fatture-in-cloud", "action": "create"|"update"|"delete" }`
+- `{ "use": "fatture-in-cloud", "action": "create" }`
 
 **Peppol** (`pop_create_peppol_invoice`):
-- `{ "use": "peppol", "action": "create"|"update"|"delete" }` — canonical name; `"peppol-via-pop"` is the old alias (still accepted)
+- `{ "use": "peppol", "action": "create" }` — canonical name; `"peppol-via-pop"` is the old alias (still accepted)
 - `{ "use": "pop-to-webhook", "action": "create"|"update"|"delete", "id": "<webhook-id>" }`
 
-`action` defaults to `"create"` in all cases.
+`action` defaults to `"create"` in all cases. The API refuses any other action, except for webhooks.
 
 ## Peppol / ACube Error Notes
 
@@ -399,6 +402,21 @@ crash message alone, and don't stop at the first plausible-looking fix — confi
 after every attempt, since Vercel tends to fail one requirement at a time rather than reporting
 everything up front.
 
+
+## Claude plugin address and safe sending (2.2.0, 2026-12-17)
+
+- `/claude` is `/mcp` without the 5 onboarding tools. It is a separate address, not a header, because
+  the tool list is cached publicly for each address. `/mcp` keeps all 16 tools: the public guides use them.
+- `X-POP-Environment: staging` sends a request to staging. An unknown value gets a `400`, never production.
+  On staging, `apiPost` sets `environment` to `sandbox` and refuses any other value.
+- **Timeouts**: the API waits up to 120 s for SdI and Peppol. `SEND_TIMEOUT_MS` must stay above that and
+  below `maxDuration` in `vercel.json` (there is a test). Clients need to wait longer too: the Claude
+  plugin sets `timeout` in its `.mcp.json`.
+- **A failed submission is HTTP 200** with `success: false` and an `integration`. `toInvoiceResult` reports
+  it as an error, and as "result unknown" when the document may have been sent.
+- **Shapes that differ from the schemas**: the API reads `connected_invoice_data`, `pdf.billing` and
+  `pdf.shipping` as single objects, and `/create-pdf` answers with a binary file. See `src/payload.ts`.
+- `npm test` runs in CI and before every deploy. Pushing to `main` deploys; pushing a `v*` tag publishes to npm.
 
 ## Analytics & cookie consent on the landing pages (2026-09-19)
 

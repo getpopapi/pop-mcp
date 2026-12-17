@@ -32,6 +32,9 @@ jobs:
       - name: Type check
         run: npm run check
 
+      - name: Build and test
+        run: npm test
+
       - name: Bundle api/*.ts into self-contained functions
         run: npm run bundle:api
 
