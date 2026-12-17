@@ -99,7 +99,7 @@ export const GeneralDataSchema = z.object({
   doc_type: z.enum(["TD01", "TD04"]).describe("TD01 for invoice, TD04 for credit note"),
   currency: z.string().length(3).default("EUR").describe("ISO 4217 currency code (default: 'EUR')"),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Invoice date in YYYY-MM-DD format"),
-  invoice_number: z.string().describe("Full invoice number (e.g. 'WEB9/2025')"),
+  invoice_number: z.string().describe("Full invoice number (e.g. 'WEB9/2025'). SdI allows at most 20 characters. In the sandbox POP adds 'SANDBOX-', so use at most 12."),
   invoice_prefix: z.string().optional().describe("Invoice number prefix (e.g. 'WEB')"),
   invoice_suffix: z.string().optional().describe("Invoice number suffix (e.g. '9/2025')"),
 }).strict();
